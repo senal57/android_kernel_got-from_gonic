@@ -1,0 +1,59 @@
+name: Build 7870-Vanilla-test (on7xelte)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libncurses5-dev unzip zip gcc-aarch64-linux-gnu
+
+      - name: Bake Full Spoofs Into Kernel Source
+        run: |
+          # 1. Spoof 5.10.209-7870-Vanilla-test1 across entire kernel
+          sed -i 's/CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=""/g' arch/arm64/configs/exynos7870-on7xelte_defconfig
+          sed -i 's/\$(KERNELRELEASE)/5.15.209-7870-Vanilla-baka/g' Makefile
+
+          # 2. Disable /proc/config.gz so 3.18 flags & KSU are hidden
+          sed -i 's/CONFIG_IKCONFIG_PROC=y/# CONFIG_IKCONFIG_PROC is not set/g' arch/arm64/configs/exynos7870-on7xelte_defconfig
+          echo "# CONFIG_IKCONFIG_PROC is not set" >> arch/arm64/configs/exynos7870-on7xelte_defconfig
+
+          # 3. Spoof /proc/cmdline inside Image (Init reads this to set ro.boot.* props)
+          python3 -c '
+          with open("fs/proc/cmdline.c", "r") as f:
+              code = f.read()
+          spoof_append = """
+          \tseq_puts(m, " androidboot.verifiedbootstate=green androidboot.flash.locked=1 androidboot.vbmeta.device_state=locked androidboot.warranty_bit=0 androidboot.boot_devices=13540000.dwmmc0 androidboot.header_version=4");
+          \treturn 0;
+          """
+          code = code.replace("return 0;", spoof_append, 1)
+          with open("fs/proc/cmdline.c", "w") as f:
+              f.write(code)
+          '
+
+      - name: Compile Kernel
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export ANDROID_MAJOR_VERSION=q
+          export ANDROID_PLATFORM_VERSION=10
+          export KBUILD_BUILD_USER="android-build"
+          export KBUILD_BUILD_HOST="abfarm-release-2004-001"
+          export KBUILD_BUILD_TIMESTAMP="Tue Aug 18 14:22:10 UTC 2026"
+          make O=out exynos7870-on7xelte_defconfig
+          make O=out -j$(nproc)
+
+      - name: Upload Raw Kernel Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: 7870-Vanilla-test-baka-Image
+          path: out/arch/arm64/boot/Image*
